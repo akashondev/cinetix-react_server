@@ -86,6 +86,23 @@ test("public movie listing excludes inactive TMDB records", async () => {
   });
 });
 
+test("public listing returns newly synchronized upcoming movies when the section is empty", async () => {
+  const Movie = require("../models/movie");
+  Movie.countDocuments = jest.fn().mockResolvedValue(0);
+  mockFind.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    { _id: "replacement", source: "tmdb", category: "comingSoon", releaseDate: "2099-01-01", isActive: true },
+  ]);
+
+  try {
+    const response = await request(app).get("/api/movies");
+    expect(response.status).toBe(200);
+    expect(mockSynchronizeTmdbMovies).toHaveBeenCalled();
+    expect(response.body.map((movie) => movie._id)).toContain("replacement");
+  } finally {
+    delete Movie.countDocuments;
+  }
+});
+
 test("admin movie listing can include inactive TMDB records", async () => {
   const response = await request(app).get("/api/movies?includeInactive=true");
 

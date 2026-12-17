@@ -532,14 +532,13 @@ async function synchronizeTmdbMovies({
     const selected = [];
     const selectedIds = new Set();
     for (const originGroup of ["indian", "international"]) {
-      const candidates = uniqueCandidates(pool)
-        .filter((candidate) => {
+      const candidates = uniqueCandidates(pool.filter((candidate) => {
           if (excludedIds.has(Number(candidate.id)) || candidate.originGroup !== originGroup) return false;
           if (candidate.projectedCategory && candidate.projectedCategory !== category) return false;
           if (minReleaseDate && candidate.release_date < minReleaseDate) return false;
           if (maxReleaseDate && candidate.release_date > maxReleaseDate) return false;
           return isEligibleMovie(candidate);
-        })
+        }))
         .sort(category === "nowShowing"
           ? compareByReleaseAndPopularity
           : compareByPopularity);

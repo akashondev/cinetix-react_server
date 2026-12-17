@@ -340,26 +340,26 @@ app.get("/api/users/:id", async (req, res) => {
 
 // Movie Routes (Managed)
 let lastSyncTimestamp = 0;
-let isSyncInProgress = false;
+let catalogSyncPromise = null;
 
 async function checkAndSyncCatalog(force = false) {
-  if (isSyncInProgress) return;
+  if (catalogSyncPromise) return catalogSyncPromise;
   const TWELVE_HOURS = 12 * 60 * 60 * 1000;
   const timeSinceLastSync = Date.now() - lastSyncTimestamp;
 
   const nowCount = await Movie.countDocuments({ category: "nowShowing", isActive: true });
   const comingCount = await Movie.countDocuments({ category: "comingSoon", isActive: true });
 
-  const needsSync = force || nowCount < 15 || comingCount < 10 || timeSinceLastSync > TWELVE_HOURS;
+  const needsSync = force || ((nowCount < 15 || comingCount < 10) && timeSinceLastSync > 5 * 60 * 1000) || timeSinceLastSync > TWELVE_HOURS;
   if (!needsSync) return;
 
-  isSyncInProgress = true;
+  catalogSyncPromise = syncTmdbCatalog();
   try {
-    const result = await syncTmdbCatalog();
+    const result = await catalogSyncPromise;
     lastSyncTimestamp = Date.now();
     return result;
   } finally {
-    isSyncInProgress = false;
+    catalogSyncPromise = null;
   }
 }
 
@@ -390,7 +390,7 @@ app.get("/api/movies", async (req, res) => {
       req.query.includeInactive === "true"
         ? {}
         : { $or: [{ source: { $ne: "tmdb" } }, { isActive: true }] };
-    const movies = await Movie.find(filter);
+    let movies = await Movie.find(filter);
 
     if (!Array.isArray(movies)) {
       return res.json([]);
@@ -411,14 +411,13 @@ app.get("/api/movies", async (req, res) => {
       ).catch((err) => console.error("Promotion update error:", err.message));
     }
 
-    if (typeof Movie.countDocuments === "function") {
+    if (req.query.includeInactive !== "true" && typeof Movie.countDocuments === "function") {
       const activeComingSoon = movies.filter(
         (m) => m.category === "comingSoon" && m.releaseDate > today
       );
       if (activeComingSoon.length < 10 || movies.length === 0) {
-        checkAndSyncCatalog().catch((err) =>
-          console.error("Auto catalog sync error:", err.message)
-        );
+        const sync = await checkAndSyncCatalog();
+        if (sync && !sync.failed && !sync.skipped) movies = await Movie.find(filter);
       }
     }
 
