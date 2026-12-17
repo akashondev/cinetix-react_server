@@ -253,13 +253,44 @@ test("promotes releases using the Indian market date", () => {
   expect(plan.promotions).toHaveLength(1);
 });
 
-test("limits coming soon discovery to tomorrow through next month", () => {
+test("searches upcoming releases through the next six months", () => {
   const { comingSoonWindow } = loadService();
 
   expect(comingSoonWindow(new Date("2026-09-17T12:00:00.000Z"))).toEqual({
     fromDate: "2026-09-18",
-    toDate: "2026-10-31",
+    toDate: "2027-03-31",
   });
+});
+
+test("fills open upcoming slots from either origin when the other group has too few", async () => {
+  const { synchronizeTmdbMovies } = loadService();
+  const writes = [];
+  const pool = Array.from({ length: 8 }, (_, index) => candidate(index + 1, "US", {
+    release_date: "2027-02-10", popularity: 100 - index,
+  }));
+  await synchronizeTmdbMovies({
+    MovieModel: {
+      find: () => ({ lean: async () => [] }),
+      bulkWrite: async (operations) => writes.push(...operations),
+    },
+    client: {
+      fetchNowShowing: async () => [],
+      fetchComingSoon: async ({ originGroup }) => originGroup === "international" ? pool : [],
+      fetchDetails: async (id) => pool.find((movie) => movie.id === id),
+    },
+    now: new Date("2026-09-17T12:00:00Z"),
+  });
+  expect(writes.filter((write) => write.updateOne?.update?.$setOnInsert?.category === "comingSoon")).toHaveLength(8);
+});
+
+test("fails discovery when a TMDB page fails instead of treating it as empty", async () => {
+  const { createTmdbClient } = loadService();
+  const client = createTmdbClient({
+    token: "test-token",
+    fetchImpl: async () => ({ ok: false, status: 404 }),
+  });
+  await expect(client.fetchComingSoon({ fromDate: "2026-09-18", toDate: "2027-03-31", originGroup: "indian" }))
+    .rejects.toThrow("TMDB request failed with status 404");
 });
 
 test("does not mutate MongoDB when a TMDB request fails", async () => {

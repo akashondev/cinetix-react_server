@@ -41,7 +41,7 @@ function comingSoonWindow(now = new Date()) {
     fromDate: new Date(Date.UTC(year, monthIndex, day + 1))
       .toISOString()
       .slice(0, 10),
-    toDate: new Date(Date.UTC(year, monthIndex + 2, 0))
+    toDate: new Date(Date.UTC(year, monthIndex + 7, 0))
       .toISOString()
       .slice(0, 10),
   };
@@ -346,10 +346,7 @@ function createTmdbClient({
   async function fetchPages(path, params, pageCount = 3) {
     const pages = await Promise.all(
       Array.from({ length: pageCount }, (_, index) => index + 1).map((page) =>
-        requestWithRetry(path, { ...params, page }).catch((err) => {
-          console.warn(`TMDB fetch page ${page} failed:`, err.message);
-          return { results: [] };
-        })
+        requestWithRetry(path, { ...params, page })
       )
     );
     return pages.flatMap((payload) => payload?.results || []);
@@ -398,11 +395,10 @@ function createTmdbClient({
 
     async fetchComingSoon({ fromDate, toDate, originGroup }) {
       if (originGroup === "indian") {
-        // 5 most popular upcoming Hindi movies from India
+        // Include upcoming releases in all Indian languages.
         const movies = await fetchPages("/discover/movie", {
           region: "IN",
           with_origin_country: "IN",
-          with_original_language: "hi",
           "primary_release_date.gte": fromDate,
           "primary_release_date.lte": toDate,
           sort_by: "popularity.desc",
@@ -449,7 +445,7 @@ async function synchronizeTmdbMovies({
   const allExistingMovies = await MovieModel.find({}).lean();
   const excludedIds = new Set(excludeTmdbIds.map(Number));
   const today = dateKey(now);
-  const { fromDate: comingSoonFrom, toDate: nextMonthEnd } = comingSoonWindow(now);
+  const { fromDate: comingSoonFrom, toDate: comingSoonTo } = comingSoonWindow(now);
 
   const [existingDetails, nowShowingPool, indianComingSoonPool, internationalComingSoonPool] = await Promise.all([
     Promise.all(
@@ -467,12 +463,12 @@ async function synchronizeTmdbMovies({
       : (typeof client.fetchNowPlaying === "function" ? client.fetchNowPlaying() : []),
     client.fetchComingSoon({
       fromDate: comingSoonFrom,
-      toDate: nextMonthEnd,
+      toDate: comingSoonTo,
       originGroup: "indian",
     }),
     client.fetchComingSoon({
       fromDate: comingSoonFrom,
-      toDate: nextMonthEnd,
+      toDate: comingSoonTo,
       originGroup: "international",
     }),
   ]);
@@ -546,6 +542,20 @@ async function synchronizeTmdbMovies({
       groupSelected.forEach((candidate) => selectedIds.add(candidate.id));
       selected.push(...groupSelected);
     }
+    if (category === "comingSoon") {
+      const eligible = uniqueCandidates(pool.filter((candidate) =>
+        !excludedIds.has(Number(candidate.id)) &&
+        (!candidate.projectedCategory || candidate.projectedCategory === category) &&
+        (!minReleaseDate || candidate.release_date >= minReleaseDate) &&
+        (!maxReleaseDate || candidate.release_date <= maxReleaseDate) &&
+        isEligibleMovie(candidate)
+      )).sort(compareByPopularity);
+      for (const candidate of eligible) {
+        if (selected.length >= target.indian + target.international) break;
+        if (selected.some((movie) => isDuplicateMovie(movie, candidate))) continue;
+        selected.push(candidate);
+      }
+    }
     return selected;
   };
 
@@ -570,7 +580,7 @@ async function synchronizeTmdbMovies({
       .filter((candidate) => !selectedNowIds.has(candidate.id) && !selectedNow.some((nowMovie) => isDuplicateMovie(candidate, nowMovie))),
     "comingSoon",
     { indian: COMING_SOON_PER_GROUP, international: COMING_SOON_PER_GROUP },
-    { minReleaseDate: comingSoonFrom, maxReleaseDate: nextMonthEnd }
+    { minReleaseDate: comingSoonFrom, maxReleaseDate: comingSoonTo }
   );
 
   const selectedByExistingId = new Map(
